@@ -67,6 +67,23 @@ public sealed class SalesforceReader
         return await QueryToListAsync(soql, ct);
     }
 
+    public async Task<IReadOnlyList<Dictionary<string, object?>>> ReadApprovedCustomerRequestsAsync(
+        CancellationToken ct = default)
+    {
+        const string soql = """
+            SELECT Id, Name, Phone, BillingStreet, BillingCity, BillingState, BillingPostalCode, BillingCountry,
+                   Sage_Requested_Terms__c, Sage_Tax_Status__c, Sage_Request_Notes__c,
+                   Sage_Salesperson__c, Sage_Price_Level__c, Sage_Primary_Warehouse__c,
+                   Sage_Credit_Limit__c, Sage_Customer_Request__c
+            FROM Account
+            WHERE Sage_Customer_Request__c = 'Approved'
+              AND Sage_Customer_No__c = null
+            ORDER BY CreatedDate ASC
+            """;
+
+        return await QueryToListAsync(soql, ct);
+    }
+
     public async Task<IReadOnlyList<Dictionary<string, object?>>> ReadDeletedAsync(
         string objectName, DateTime since, CancellationToken ct = default)
     {
@@ -80,6 +97,12 @@ public sealed class SalesforceReader
         await sf.AuthenticateAsync(ct);
         var result = await sf.QueryAllAsync(soql, ct);
         return ParseRecords(result);
+    }
+
+    public async Task<IReadOnlyList<Dictionary<string, object?>>> ReadRawSoqlAsync(
+        string soql, CancellationToken ct = default)
+    {
+        return await QueryToListAsync(soql, ct);
     }
 
     private async Task<IReadOnlyList<Dictionary<string, object?>>> QueryToListAsync(

@@ -1,4 +1,6 @@
+using ARM.Integration.EIM.Retry;
 using Loen.Integration.SageSF.Orchestrations;
+using Loen.Integration.SageSF.Resilience;
 using Loen.Integration.SageSF.Sage;
 using Loen.Integration.SageSF.Sage.BOI;
 using Loen.Integration.SageSF.Salesforce;
@@ -43,6 +45,11 @@ builder.Services.AddSingleton(sp =>
         boiConfig, boiVerifyConnStr,
         sp.GetRequiredService<ILoggerFactory>());
 });
+builder.Services.AddSingleton<SageOutboundRepository>();
+builder.Services.AddSingleton<SyncConflictRepository>();
+builder.Services.AddSingleton<IFailureClassifier, SageSfFailureClassifier>();
+builder.Services.AddSingleton<HeartbeatService>();
+builder.Services.AddSingleton<AlertService>();
 builder.Services.AddHostedService<SyncWorker>();
 builder.Services.AddHostedService<ReconciliationWorker>();
 

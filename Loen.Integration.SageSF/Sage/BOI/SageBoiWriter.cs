@@ -141,6 +141,55 @@ public sealed class SageBoiWriter : IDisposable
         return count > 0;
     }
 
+    /// <summary>
+    /// Create a new AR_Customer record via BOI. Returns the Sage-assigned CustomerNo.
+    /// </summary>
+    public BoiWriteResult CreateCustomer(Dictionary<string, string?> fields)
+    {
+        var customerName = fields.GetValueOrDefault("CustomerName") ?? "(unnamed)";
+        _logger.LogInformation("BOI CreateCustomer: {Name}", customerName);
+
+        try
+        {
+            dynamic busObj = _session.CreateBusinessObject("AR_Customer_bus");
+            try
+            {
+                var setResult = (int)busObj.nSetKey("");
+                if (setResult == 0)
+                    return BoiWriteResult.Failed("BOI nSetKey('') failed — could not start new customer record.");
+
+                foreach (var (field, value) in fields)
+                {
+                    if (value is not null)
+                        busObj.nSetValue(field, value);
+                }
+
+                var writeResult = (int)busObj.nWrite();
+                if (writeResult == 0)
+                {
+                    string lastError = busObj.sLastErrorMsg ?? "unknown error";
+                    return BoiWriteResult.Failed($"BOI nWrite failed for new customer ({customerName}): {lastError}");
+                }
+
+                // BOI auto-assigns the next available CustomerNo
+                string newKey = busObj.sGetKey();
+                _logger.LogInformation("BOI CreateCustomer succeeded: {CustomerNo} ({Name}).",
+                    newKey, customerName);
+
+                return BoiWriteResult.Success(newKey);
+            }
+            finally
+            {
+                busObj.nCleanUp();
+                System.Runtime.InteropServices.Marshal.ReleaseComObject(busObj);
+            }
+        }
+        catch (Exception ex)
+        {
+            return BoiWriteResult.Failed($"BOI exception creating customer ({customerName}): {ex.Message}");
+        }
+    }
+
     public void Dispose() { }
 }
 

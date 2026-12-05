@@ -34,11 +34,14 @@ public static class SageSFOrchestrationRegistry
                 boiConfig, boiVerifyConnectionString, loggerFactory.CreateLogger<Account_To_Sage>());
             dict["Contact_To_Sage"] = new Contact_To_Sage(
                 boiConfig, boiVerifyConnectionString, loggerFactory.CreateLogger<Contact_To_Sage>());
+            dict["NewCustomer_To_Sage"] = new NewCustomer_To_Sage(
+                sfFactory, boiConfig, boiVerifyConnectionString, loggerFactory.CreateLogger<NewCustomer_To_Sage>());
         }
         else
         {
             dict["Account_To_Sage"] = new Account_To_Sage();
             dict["Contact_To_Sage"] = new Contact_To_Sage();
+            dict["NewCustomer_To_Sage"] = new NewCustomer_To_Sage(sfFactory);
         }
 
         return dict;

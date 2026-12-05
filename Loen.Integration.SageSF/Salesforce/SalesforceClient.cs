@@ -89,6 +89,20 @@ public sealed class SalesforceClient : IDisposable
     }
 
     /// <summary>
+    /// Single-record UPSERT by external ID field.
+    /// </summary>
+    public async Task UpsertAsync(
+        string objectName, string externalIdField, string externalIdValue,
+        Dictionary<string, object?> fields,
+        CancellationToken ct = default)
+    {
+        EnsureAuthenticated();
+        var url = $"{_instanceUrl}/services/data/v62.0/sobjects/{objectName}/{externalIdField}/{externalIdValue}";
+        var response = await _http.PatchAsJsonAsync(url, fields, ct);
+        response.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>
     /// Single-record PATCH (update by Id).
     /// </summary>
     public async Task PatchAsync(

@@ -192,6 +192,72 @@ public sealed class SageReader : IDisposable
         return results;
     }
 
+    // --- Lookup table fan-out queries (§5.4) ---
+
+    public async Task<IReadOnlyList<Dictionary<string, object?>>> ReadTermsCodeDeltaAsync(
+        DateTime watermarkDate, decimal watermarkTime, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT TermsCode, TermsCodeDesc, DateUpdated, TimeUpdated
+            FROM AR_TermsCode
+            WHERE DateUpdated > @d
+               OR (DateUpdated = @d AND TRY_CAST(NULLIF(TimeUpdated,'') AS decimal(9,5)) >= @h)
+            ORDER BY DateUpdated, TRY_CAST(NULLIF(TimeUpdated,'') AS decimal(9,5))
+            """;
+
+        return await ExecuteDeltaQueryAsync(sql, watermarkDate, watermarkTime, ct);
+    }
+
+    public async Task<IReadOnlyList<Dictionary<string, object?>>> ReadSalespersonDeltaAsync(
+        DateTime watermarkDate, decimal watermarkTime, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT SalespersonNo, SalespersonName, DateUpdated, TimeUpdated
+            FROM AR_Salesperson
+            WHERE DateUpdated > @d
+               OR (DateUpdated = @d AND TRY_CAST(NULLIF(TimeUpdated,'') AS decimal(9,5)) >= @h)
+            ORDER BY DateUpdated, TRY_CAST(NULLIF(TimeUpdated,'') AS decimal(9,5))
+            """;
+
+        return await ExecuteDeltaQueryAsync(sql, watermarkDate, watermarkTime, ct);
+    }
+
+    public async Task<IReadOnlyList<string>> ReadCustomersByTermsCodeAsync(
+        string termsCode, CancellationToken ct = default)
+    {
+        const string sql = "SELECT CustomerNo FROM AR_Customer WHERE TermsCode = @Code";
+        return await ReadKeysByCodeAsync(sql, termsCode, ct);
+    }
+
+    public async Task<IReadOnlyList<string>> ReadCustomersBySalespersonAsync(
+        string salespersonNo, CancellationToken ct = default)
+    {
+        const string sql = "SELECT CustomerNo FROM AR_Customer WHERE SalespersonNo = @Code";
+        return await ReadKeysByCodeAsync(sql, salespersonNo, ct);
+    }
+
+    private async Task<IReadOnlyList<string>> ReadKeysByCodeAsync(
+        string sql, string code, CancellationToken ct)
+    {
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(ct);
+
+        await using var cmd = new SqlCommand(sql, connection);
+        cmd.Parameters.AddWithValue("@Code", code);
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var keys = new List<string>();
+        while (await reader.ReadAsync(ct))
+        {
+            var key = reader.GetString(0);
+            if (!string.IsNullOrEmpty(key))
+                keys.Add(key);
+        }
+        return keys;
+    }
+
+    // --- Full-key reads for reconciliation ---
+
     public async Task<HashSet<string>> ReadAllCustomerKeysAsync(CancellationToken ct = default)
     {
         return await ReadAllKeysAsync("SELECT CustomerNo FROM AR_Customer", ct);
