@@ -1,6 +1,8 @@
+using ARM.Integration.Core.Model;
 using ARM.Integration.EIM;
 using ARM.Integration.EIM.Orchestration;
 using Loen.Integration.SageSF.Sage;
+using Loen.Integration.SageSF.Salesforce;
 using Loen.Integration.SageSF.Sync;
 using System.Text.Json;
 
@@ -14,6 +16,7 @@ public sealed class SyncWorker : BackgroundService
     private readonly SyncLinkRepository _syncLinks;
     private readonly HashCalculator _hasher;
     private readonly SageReaderFactory _sageReaderFactory;
+    private readonly SalesforceReader _sfReader;
 
     public SyncWorker(
         IConfiguration config,
@@ -21,7 +24,8 @@ public sealed class SyncWorker : BackgroundService
         IReadOnlyDictionary<string, IOrchestration> orchestrations,
         SyncLinkRepository syncLinks,
         HashCalculator hasher,
-        SageReaderFactory sageReaderFactory)
+        SageReaderFactory sageReaderFactory,
+        SalesforceReader sfReader)
     {
         _config = config;
         _logger = logger;
@@ -29,6 +33,7 @@ public sealed class SyncWorker : BackgroundService
         _syncLinks = syncLinks;
         _hasher = hasher;
         _sageReaderFactory = sageReaderFactory;
+        _sfReader = sfReader;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -70,10 +75,71 @@ public sealed class SyncWorker : BackgroundService
 
             if (entity.SfToSageEnabled)
             {
-                // TODO M2: SF→Sage direction (SOQL on SystemModstamp)
-                _logger.LogDebug("SF→Sage not yet implemented for {Entity}.", entity.Name);
+                await RunSfToSageAsync(entity, eimConnectionString, ct);
             }
         }
+
+        await DrainQueueAsync(eimConnectionString, ct);
+    }
+
+    private async Task DrainQueueAsync(string eimConnectionString, CancellationToken ct)
+    {
+        var controller = new EIMController(eimConnectionString, _logger, _orchestrations);
+        var pendingIds = controller.GetPendingMessageIds();
+
+        if (pendingIds.Count == 0) return;
+
+        _logger.LogInformation("Draining queue: {Count} pending messages.", pendingIds.Count);
+        var ok = 0;
+        var fail = 0;
+
+        foreach (var id in pendingIds)
+        {
+            if (ct.IsCancellationRequested) break;
+
+            try
+            {
+                var message = controller.GetMessage(id);
+                await controller.ProcessMessageAsync(id, ct);
+                ok++;
+
+                await WriteSfIdBackAsync(eimConnectionString, id, message, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                fail++;
+                _logger.LogError(ex, "Failed to process message {MessageId}.", id);
+            }
+        }
+
+        _logger.LogInformation(
+            "Queue drain complete: {Ok} succeeded, {Fail} failed.", ok, fail);
+    }
+
+    private async Task WriteSfIdBackAsync(
+        string eimConnectionString, string messageId, QueueMessageContract message, CancellationToken ct)
+    {
+        try
+        {
+            var sfId = ReadDestinationId(eimConnectionString, messageId);
+            if (sfId is null || message.SourceEntity is null || message.SourceId is null) return;
+
+            await _syncLinks.UpdateSfIdAsync(message.SourceEntity, message.SourceId, sfId, ct);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to write SF ID back to sync_link for message {MessageId}.", messageId);
+        }
+    }
+
+    private static string? ReadDestinationId(string connectionString, string messageId)
+    {
+        using var conn = new Microsoft.Data.SqlClient.SqlConnection(connectionString);
+        using var cmd = new Microsoft.Data.SqlClient.SqlCommand(
+            "SELECT DESTINATIONID FROM MESSAGEQUEUETABLE WHERE ID = @ID", conn);
+        cmd.Parameters.AddWithValue("@ID", messageId);
+        conn.Open();
+        return cmd.ExecuteScalar() as string;
     }
 
     private async Task RunSageToSfAsync(
@@ -104,6 +170,9 @@ public sealed class SyncWorker : BackgroundService
             "Customer" => await reader.ReadCustomerDeltaAsync(watermarkDate, watermarkTime, ct),
             "Contact" => await reader.ReadContactDeltaAsync(watermarkDate, watermarkTime, ct),
             "Item" => await reader.ReadItemDeltaAsync(watermarkDate, watermarkTime, ct),
+            "Order" => await reader.ReadOrderHeaderDeltaAsync(watermarkDate, watermarkTime, ct),
+            "ShipTo" => await reader.ReadShipToDeltaAsync(watermarkDate, watermarkTime, ct),
+            "Invoice" => await reader.ReadInvoiceHeaderDeltaAsync(watermarkDate, watermarkTime, ct),
             _ => throw new InvalidOperationException($"Unknown entity: {entity.Name}")
         };
 
@@ -183,12 +252,128 @@ public sealed class SyncWorker : BackgroundService
             entity.Name, inserted, skippedEcho, records.Count);
     }
 
+    private async Task RunSfToSageAsync(
+        SyncEntityConfig entity, string eimConnectionString, CancellationToken ct)
+    {
+        var orchestrationType = $"{GetDestinationEntity(entity.Name)}_To_Sage";
+
+        if (!_orchestrations.ContainsKey(orchestrationType))
+        {
+            _logger.LogWarning("No reverse orchestration registered for {Type}. Skipping.", orchestrationType);
+            return;
+        }
+
+        var integrationKey = $"SF_{entity.Name}_SfToSage";
+        var lastRun = EIMWatermark.GetLastRun(eimConnectionString, integrationKey);
+        var watermark = lastRun ?? DateTime.UtcNow.AddMinutes(-10);
+
+        _logger.LogInformation(
+            "Starting SF→Sage cycle for {Entity}. Watermark: {Watermark:o}.",
+            entity.Name, watermark);
+
+        var records = entity.Name switch
+        {
+            "Customer" => await _sfReader.ReadAccountDeltaAsync(watermark, ct),
+            "Contact" => await _sfReader.ReadContactDeltaAsync(watermark, ct),
+            "Item" => await _sfReader.ReadProductDeltaAsync(watermark, ct),
+            _ => Array.Empty<Dictionary<string, object?>>()
+        };
+
+        if (records.Count == 0)
+        {
+            _logger.LogDebug("No SF changes for {Entity}.", entity.Name);
+            return;
+        }
+
+        _logger.LogInformation("Read {Count} SF delta records for {Entity}.", records.Count, entity.Name);
+
+        var controller = new EIMController(eimConnectionString, _logger, _orchestrations);
+        var inserted = 0;
+        var skippedEcho = 0;
+        DateTime latestModified = watermark;
+
+        foreach (var record in records)
+        {
+            if (ct.IsCancellationRequested) break;
+
+            var sageKey = GetSfToSageKey(entity.Name, record);
+            if (sageKey is null) continue;
+
+            var hash = _hasher.Compute(record);
+            var link = await _syncLinks.GetAsync(entity.Name, sageKey, ct);
+
+            if (link?.SfHash == hash)
+            {
+                skippedEcho++;
+                continue;
+            }
+
+            var payload = JsonSerializer.Serialize(record);
+            controller.InsertMessage(new MessageRequest
+            {
+                Environment = "DEV",
+                SourceId = record.GetValueOrDefault("Id")?.ToString() ?? sageKey,
+                SourceSystem = "Salesforce",
+                DestinationSystem = "Sage",
+                Type = orchestrationType,
+                Payload = payload,
+                SourceEntity = GetDestinationEntity(entity.Name),
+                DestinationEntity = entity.Name,
+                DedupeKey = $"SF:{entity.Name}:{sageKey}:{hash}",
+            });
+
+            var modstamp = record.GetValueOrDefault("SystemModstamp")?.ToString();
+            var recordModified = modstamp is not null && DateTime.TryParse(modstamp, out var dt)
+                ? dt.ToUniversalTime() : DateTime.UtcNow;
+
+            await _syncLinks.UpsertAsync(new SyncLink
+            {
+                Entity = entity.Name,
+                SageKey = sageKey,
+                SfId = record.GetValueOrDefault("Id")?.ToString() ?? link?.SfId,
+                SageHash = link?.SageHash,
+                SfHash = hash,
+                SageModified = link?.SageModified,
+                SfModified = recordModified,
+                LastSyncedAt = DateTime.UtcNow,
+                LastDirection = "SfToSage",
+                State = "active",
+            }, ct);
+
+            if (recordModified > latestModified)
+                latestModified = recordModified;
+
+            inserted++;
+        }
+
+        if (inserted > 0)
+        {
+            EIMWatermark.UpdateLastRun(eimConnectionString, integrationKey, latestModified);
+        }
+
+        _logger.LogInformation(
+            "SF→Sage cycle for {Entity}: {Inserted} queued, {Skipped} echo-skipped, {Total} total.",
+            entity.Name, inserted, skippedEcho, records.Count);
+    }
+
+    private static string? GetSfToSageKey(string entityName, Dictionary<string, object?> record) =>
+        entityName switch
+        {
+            "Customer" => record.GetValueOrDefault("Sage_Customer_No__c")?.ToString(),
+            "Contact" => record.GetValueOrDefault("Sage_Contact_Ext_Id__c")?.ToString(),
+            "Item" => record.GetValueOrDefault("Sage_Product_Id__c")?.ToString(),
+            _ => null
+        };
+
     private static string? GetSageKey(string entityName, Dictionary<string, object?> record) =>
         entityName switch
         {
             "Customer" => record.GetValueOrDefault("CustomerNo")?.ToString(),
             "Contact" => $"{record.GetValueOrDefault("CustomerNo")}-{record.GetValueOrDefault("ContactCode")}",
             "Item" => record.GetValueOrDefault("ItemCode")?.ToString(),
+            "Order" => record.GetValueOrDefault("SalesOrderNo")?.ToString(),
+            "ShipTo" => $"{record.GetValueOrDefault("CustomerNo")}-{record.GetValueOrDefault("ShipToCode")}",
+            "Invoice" => record.GetValueOrDefault("InvoiceNo")?.ToString(),
             _ => null
         };
 
@@ -198,6 +383,9 @@ public sealed class SyncWorker : BackgroundService
             "Customer" => "Account",
             "Contact" => "Contact",
             "Item" => "Product2",
+            "Order" => "Order",
+            "ShipTo" => "Sage_Ship_To__c",
+            "Invoice" => "Sage_Invoice__c",
             _ => entityName
         };
 }

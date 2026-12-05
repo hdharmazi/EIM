@@ -16,7 +16,15 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useMe, useIsAdmin, useFeature, type Features } from "@/auth/useMe";
-import { logout } from "@/auth/msal";
+
+const IS_NEGOTIATE = import.meta.env.VITE_AUTH_MODE === "negotiate";
+function logout() {
+  if (IS_NEGOTIATE) {
+    window.location.assign("/");
+    return;
+  }
+  import("@/auth/msal").then((m) => m.logout());
+}
 
 interface NavItem {
   to: string;

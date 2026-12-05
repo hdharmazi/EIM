@@ -453,9 +453,9 @@ namespace ARM.Integration.EIM
             int fromStatus, int toStatus, DateTime olderThanUtc, string message)
         {
             const string sql = @"DECLARE @Ids TABLE (ID BIGINT);
-                UPDATE MESSAGEQUEUETABLE 
-                SET STATUS = @TO, MESSAGELOG = @MESSAGELOG, MODIFIEDDATETIME = @MODIFIEDDATETIME 
-                OUTPUT inserted.ID INTO @Ids 
+                UPDATE MESSAGEQUEUETABLE
+                SET STATUS = @TO, MESSAGELOG = @MESSAGELOG, MODIFIEDDATETIME = @MODIFIEDDATETIME
+                OUTPUT inserted.ID INTO @Ids
                 WHERE STATUS = @FROM AND MODIFIEDDATETIME < @CUTOFF;
                 SELECT ID FROM @Ids;";
 
@@ -470,6 +470,19 @@ namespace ARM.Integration.EIM
                 new SqlParameter("@FROM", fromStatus),
                 new SqlParameter("@CUTOFF", olderThanUtc));
 
+            return ids;
+        }
+
+        public IReadOnlyList<string> GetPendingMessageIds()
+        {
+            const string sql = "SELECT ID FROM MESSAGEQUEUETABLE WHERE STATUS = @STATUS ORDER BY ID";
+
+            var ids = new List<string>();
+            new SQLServerHelper(_connectionString).ExecuteReader(
+                sql,
+                r => ids.Add(r["ID"].ToString() ?? ""),
+                CommandType.Text,
+                new SqlParameter("@STATUS", SqlDbType.Int) { Value = MessageStatus.New });
             return ids;
         }
     }

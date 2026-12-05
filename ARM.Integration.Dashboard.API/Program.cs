@@ -58,16 +58,20 @@ builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
 builder.Services.AddProblemDetails();
 
 // Authentication: Windows (Negotiate) is the default for on-premises access on LOEN-TS.
+// When hosted InProcess behind IIS with Windows Auth enabled, IIS handles the handshake
+// and AddNegotiate() must NOT be called (it throws). Use Auth:Mode = "IIS" for that case.
 // Entra JWT bearer remains available for future remote access outside VPN.
 var authMode = builder.Configuration.GetValue("Auth:Mode", "Negotiate");
 
 var authBuilder = builder.Services.AddAuthentication(authMode switch
 {
+    "IIS" => Microsoft.AspNetCore.Server.IISIntegration.IISDefaults.AuthenticationScheme,
     "Negotiate" => NegotiateDefaults.AuthenticationScheme,
     _ => JwtBearerDefaults.AuthenticationScheme,
 });
 
-authBuilder.AddNegotiate();
+if (authMode == "Negotiate")
+    authBuilder.AddNegotiate();
 
 if (builder.Configuration.GetSection("AzureAd").Exists())
 {
@@ -103,8 +107,11 @@ var app = builder.Build();
 
 app.UseExceptionHandler();
 app.UseCors();
+app.UseDefaultFiles();
+app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();
+app.MapFallbackToFile("index.html");
 
 app.Run();

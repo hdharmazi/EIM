@@ -1,5 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
-import { acquireApiToken, msalInstance } from "@/auth/msal";
+
+const IS_NEGOTIATE = import.meta.env.VITE_AUTH_MODE === "negotiate";
 
 /** Base URL for the API. Empty string = same-origin (nginx proxies /api in prod, Vite proxies in dev). */
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
@@ -27,6 +28,8 @@ export function apiUrl(path: string): string {
 
 /** Returns the Authorization header with a fresh MSAL access token (or throws to trigger login). */
 export async function authHeader(): Promise<Record<string, string>> {
+  if (IS_NEGOTIATE) return {};
+  const { acquireApiToken } = await import("@/auth/msal");
   const token = await acquireApiToken();
   if (!token) throw new ApiError(401, "Authentication required");
   return { Authorization: `Bearer ${token}` };
@@ -34,7 +37,12 @@ export async function authHeader(): Promise<Record<string, string>> {
 
 function handleAuthStatus(status: number): void {
   if (status === 401) {
-    void msalInstance.loginRedirect({ scopes: [] });
+    if (IS_NEGOTIATE) {
+      throw new ApiError(401, "Windows authentication failed");
+    }
+    import("@/auth/msal").then(({ msalInstance }) =>
+      msalInstance.loginRedirect({ scopes: [] }),
+    );
     throw new ApiError(401, "Redirecting to sign-in");
   }
   if (status === 403) {
@@ -44,8 +52,8 @@ function handleAuthStatus(status: number): void {
 }
 
 /**
- * Central fetch wrapper for all API calls. Attaches an MSAL bearer token and
- * handles auth challenges (401 → sign-in, 403 → access denied).
+ * Central fetch wrapper for all API calls. In Negotiate mode, sends
+ * credentials: 'include' for Windows Auth. In MSAL mode, attaches a bearer token.
  */
 export async function apiFetch<T = unknown>(
   path: string,
@@ -56,6 +64,7 @@ export async function apiFetch<T = unknown>(
 
   const init: RequestInit = {
     ...rest,
+    credentials: IS_NEGOTIATE ? "include" : rest.credentials,
     headers: {
       Accept: "application/json",
       ...auth,

@@ -11,10 +11,12 @@ public static class SageTimestamp
     /// Subtracts <paramref name="overlapSec"/> to re-read records near the boundary.
     /// Returns (DateTime.MinValue, 0) for a null watermark (first run = full load).
     /// </summary>
+    private static readonly DateTime SqlMinDate = new(1753, 1, 1);
+
     public static (DateTime Date, decimal Time) FromDateTime(DateTime? watermark, int overlapSec)
     {
         if (watermark is null)
-            return (DateTime.MinValue, 0m);
+            return (SqlMinDate, 0m);
 
         var adjusted = watermark.Value.AddSeconds(-overlapSec);
         var date = adjusted.Date;
@@ -29,7 +31,7 @@ public static class SageTimestamp
     {
         var dateVal = record.GetValueOrDefault("DateUpdated");
         if (dateVal is not DateTime date)
-            return DateTime.MinValue;
+            return SqlMinDate;
 
         var timeStr = record.GetValueOrDefault("TimeUpdated")?.ToString();
         if (string.IsNullOrWhiteSpace(timeStr) || !decimal.TryParse(timeStr, out var hours))

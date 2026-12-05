@@ -52,6 +52,103 @@ public sealed class SageReader : IDisposable
         return await ExecuteDeltaQueryAsync(sql, watermarkDate, watermarkTime, ct);
     }
 
+    public async Task<IReadOnlyList<Dictionary<string, object?>>> ReadOrderHeaderDeltaAsync(
+        DateTime watermarkDate, decimal watermarkTime, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT
+                SalesOrderNo, OrderDate, OrderType, OrderStatus, ShipExpireDate,
+                ARDivisionNo, CustomerNo, BillToName,
+                ShipToCode, ShipToName,
+                ShipVia, WarehouseCode, TermsCode, TaxSchedule,
+                SalespersonNo, DiscountAmt, TaxableAmt, NonTaxableAmt,
+                SalesTaxAmt, FreightAmt, CustomerPONo,
+                DateUpdated, TimeUpdated
+            FROM SO_SalesOrderHeader
+            WHERE DateUpdated > @d
+               OR (DateUpdated = @d AND TRY_CAST(NULLIF(TimeUpdated,'') AS decimal(9,5)) >= @h)
+            ORDER BY DateUpdated, TRY_CAST(NULLIF(TimeUpdated,'') AS decimal(9,5))
+            """;
+
+        return await ExecuteDeltaQueryAsync(sql, watermarkDate, watermarkTime, ct);
+    }
+
+    public async Task<IReadOnlyList<Dictionary<string, object?>>> ReadOrderDetailAsync(
+        string salesOrderNo, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT
+                SalesOrderNo, LineKey, ItemCode, ItemCodeDesc,
+                QuantityOrdered, QuantityShipped, QuantityBackordered,
+                UnitPrice, UnitCost, ExtensionAmt,
+                WarehouseCode, UnitOfMeasure
+            FROM SO_SalesOrderDetail
+            WHERE SalesOrderNo = @OrderNo
+            ORDER BY LineKey
+            """;
+
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(ct);
+
+        await using var cmd = new SqlCommand(sql, connection);
+        cmd.Parameters.AddWithValue("@OrderNo", salesOrderNo);
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        var results = new List<Dictionary<string, object?>>();
+
+        while (await reader.ReadAsync(ct))
+        {
+            var row = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < reader.FieldCount; i++)
+            {
+                row[reader.GetName(i)] = reader.IsDBNull(i) ? null : reader.GetValue(i);
+            }
+            results.Add(row);
+        }
+
+        return results;
+    }
+
+    public async Task<IReadOnlyList<Dictionary<string, object?>>> ReadShipToDeltaAsync(
+        DateTime watermarkDate, decimal watermarkTime, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT
+                CustomerNo, ShipToCode, ShipToName,
+                ShipToAddress1, ShipToAddress2, ShipToAddress3,
+                ShipToCity, ShipToState, ShipToZipCode, ShipToCountryCode,
+                TelephoneNo, FaxNo, EmailAddress, SalespersonNo, WarehouseCode,
+                DateUpdated, TimeUpdated
+            FROM SO_ShipToAddress
+            WHERE DateUpdated > @d
+               OR (DateUpdated = @d AND TRY_CAST(NULLIF(TimeUpdated,'') AS decimal(9,5)) >= @h)
+            ORDER BY DateUpdated, TRY_CAST(NULLIF(TimeUpdated,'') AS decimal(9,5))
+            """;
+
+        return await ExecuteDeltaQueryAsync(sql, watermarkDate, watermarkTime, ct);
+    }
+
+    public async Task<IReadOnlyList<Dictionary<string, object?>>> ReadInvoiceHeaderDeltaAsync(
+        DateTime watermarkDate, decimal watermarkTime, CancellationToken ct = default)
+    {
+        const string sql = """
+            SELECT
+                InvoiceNo, InvoiceDate, InvoiceType, SalesOrderNo,
+                CustomerNo, BillToName,
+                ShipToCode, ShipToName, ShipDate,
+                TermsCode, TaxSchedule, SalespersonNo, WarehouseCode,
+                TaxableAmt, NonTaxableAmt, SalesTaxAmt, DiscountAmt,
+                FreightAmt, DepositAmt,
+                DateUpdated, TimeUpdated
+            FROM SO_InvoiceHeader
+            WHERE DateUpdated > @d
+               OR (DateUpdated = @d AND TRY_CAST(NULLIF(TimeUpdated,'') AS decimal(9,5)) >= @h)
+            ORDER BY DateUpdated, TRY_CAST(NULLIF(TimeUpdated,'') AS decimal(9,5))
+            """;
+
+        return await ExecuteDeltaQueryAsync(sql, watermarkDate, watermarkTime, ct);
+    }
+
     public async Task<IReadOnlyList<Dictionary<string, object?>>> ReadContactDeltaAsync(
         DateTime watermarkDate, decimal watermarkTime, CancellationToken ct = default)
     {
@@ -93,6 +190,56 @@ public sealed class SageReader : IDisposable
         }
 
         return results;
+    }
+
+    public async Task<HashSet<string>> ReadAllCustomerKeysAsync(CancellationToken ct = default)
+    {
+        return await ReadAllKeysAsync("SELECT CustomerNo FROM AR_Customer", ct);
+    }
+
+    public async Task<HashSet<string>> ReadAllContactKeysAsync(CancellationToken ct = default)
+    {
+        return await ReadAllKeysAsync(
+            "SELECT CustomerNo + '-' + ContactCode FROM AR_CustomerContact", ct);
+    }
+
+    public async Task<HashSet<string>> ReadAllItemKeysAsync(CancellationToken ct = default)
+    {
+        return await ReadAllKeysAsync("SELECT ItemCode FROM CI_Item", ct);
+    }
+
+    public async Task<HashSet<string>> ReadAllOrderKeysAsync(CancellationToken ct = default)
+    {
+        return await ReadAllKeysAsync("SELECT SalesOrderNo FROM SO_SalesOrderHeader", ct);
+    }
+
+    public async Task<HashSet<string>> ReadAllShipToKeysAsync(CancellationToken ct = default)
+    {
+        return await ReadAllKeysAsync(
+            "SELECT CustomerNo + '-' + ShipToCode FROM SO_ShipToAddress", ct);
+    }
+
+    public async Task<HashSet<string>> ReadAllInvoiceKeysAsync(CancellationToken ct = default)
+    {
+        return await ReadAllKeysAsync("SELECT InvoiceNo FROM SO_InvoiceHeader", ct);
+    }
+
+    private async Task<HashSet<string>> ReadAllKeysAsync(string sql, CancellationToken ct)
+    {
+        await using var connection = new SqlConnection(_connectionString);
+        await connection.OpenAsync(ct);
+
+        await using var cmd = new SqlCommand(sql, connection);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (await reader.ReadAsync(ct))
+        {
+            var key = reader.GetString(0);
+            if (!string.IsNullOrEmpty(key))
+                keys.Add(key);
+        }
+        return keys;
     }
 
     public void Dispose() { }

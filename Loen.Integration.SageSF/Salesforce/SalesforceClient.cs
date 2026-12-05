@@ -62,6 +62,7 @@ public sealed class SalesforceClient : IDisposable
 
     /// <summary>
     /// sObject Collections UPSERT — up to 200 records per call.
+    /// Each record gets an <c>attributes</c> envelope automatically.
     /// </summary>
     public async Task<JsonElement> CompositeUpsertAsync(
         string objectName, string externalIdField,
@@ -71,8 +72,47 @@ public sealed class SalesforceClient : IDisposable
         EnsureAuthenticated();
         var url = $"{_instanceUrl}/services/data/v62.0/composite/sobjects/{objectName}/{externalIdField}";
 
-        var payload = new { allOrNone = false, records };
+        var enveloped = new List<Dictionary<string, object?>>(records.Count);
+        foreach (var record in records)
+        {
+            var r = new Dictionary<string, object?>(record)
+            {
+                ["attributes"] = new { type = objectName }
+            };
+            enveloped.Add(r);
+        }
+
+        var payload = new { allOrNone = false, records = enveloped };
         var response = await _http.PatchAsJsonAsync(url, payload, ct);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadFromJsonAsync<JsonElement>(ct);
+    }
+
+    /// <summary>
+    /// Single-record PATCH (update by Id).
+    /// </summary>
+    public async Task PatchAsync(
+        string objectName, string recordId,
+        Dictionary<string, object?> fields,
+        CancellationToken ct = default)
+    {
+        EnsureAuthenticated();
+        var url = $"{_instanceUrl}/services/data/v62.0/sobjects/{objectName}/{recordId}";
+        var response = await _http.PatchAsJsonAsync(url, fields, ct);
+        response.EnsureSuccessStatusCode();
+    }
+
+    /// <summary>
+    /// Single-record POST (insert).
+    /// </summary>
+    public async Task<JsonElement> PostAsync(
+        string objectName,
+        Dictionary<string, object?> fields,
+        CancellationToken ct = default)
+    {
+        EnsureAuthenticated();
+        var url = $"{_instanceUrl}/services/data/v62.0/sobjects/{objectName}";
+        var response = await _http.PostAsJsonAsync(url, fields, ct);
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<JsonElement>(ct);
     }

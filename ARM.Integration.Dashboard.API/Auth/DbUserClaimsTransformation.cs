@@ -46,10 +46,19 @@ public class DbUserClaimsTransformation(UserRepository users) : IClaimsTransform
 
         if (user is not null && user.IsActive)
         {
-            identity.AddClaim(new Claim(ClaimTypes.Role, user.Role));
             identity.AddClaim(new Claim("DbUserValidated", "true"));
             if (!string.IsNullOrEmpty(user.DisplayName))
                 identity.AddClaim(new Claim("DisplayName", user.DisplayName));
+
+            // WindowsIdentity uses GroupSid as its RoleClaimType, so adding ClaimTypes.Role
+            // to it won't satisfy [Authorize(Roles = "...")]. A second identity whose
+            // RoleClaimType IS ClaimTypes.Role makes ClaimsPrincipal.IsInRole work for both.
+            var roleIdentity = new ClaimsIdentity(
+                [new Claim(ClaimTypes.Role, user.Role)],
+                "DashboardRole",
+                ClaimTypes.Name,
+                ClaimTypes.Role);
+            principal.AddIdentity(roleIdentity);
         }
         else
         {
